@@ -5,4 +5,4 @@
 - [ ] border
 - [ ] bulk
 - [ ] auto generate
-- [ ] 
+- [ ] not to open in another tab on generation
