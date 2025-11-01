@@ -1,8 +1,8 @@
 # Project Tasks
 
 - [ ] colors
-- [ ] image overlay
+- [x] image overlay
 - [ ] border
 - [ ] bulk
 - [ ] auto generate
-- [ ] not to open in another tab on generation
+- [x] not to open in another tab on generation
