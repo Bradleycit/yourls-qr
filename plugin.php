@@ -15,7 +15,7 @@ if( !defined( 'YOURLS_ABSPATH' ) ) die();
 yourls_add_filter( 'action_links', 'qrcode_action_link' );
 function qrcode_action_link( $actions, $keyword, $url, $ip, $clicks, $timestamp ) {
     $qr_link = yourls_admin_url( 'plugins.php?page=qrcode&keyword=' . $keyword );
-    $actions .= ' | <a href="' . $qr_link . '" title="Generate QR Code" target="_blank">QR</a>';
+    $actions .= ' | <a href="' . $qr_link . '" title="Generate QR Code">QR</a>';
     return $actions;
 }
 
@@ -256,11 +256,15 @@ function qrcode_display_page( $keyword, $short_url, $size ) {
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
     <script>
         let qr = null;
+        let logoLoaded = false;
         const logoUrl = "<?php echo addslashes( $logo_url ); ?>";
         
         console.log('Logo URL from PHP:', logoUrl);
+        console.log('Logo URL length:', logoUrl.length);
+        console.log('Logo checkbox checked:', document.getElementById('logo-toggle').checked);
         
         function generateQR(size, showLogo) {
+            logoLoaded = false;
             const container = document.getElementById('qrcode');
             container.innerHTML = '';
             
@@ -273,12 +277,23 @@ function qrcode_display_page( $keyword, $short_url, $size ) {
                 correctLevel: QRCode.CorrectLevel.H
             });
             
+            // Hide the img element, only show canvas
+            setTimeout(() => {
+                const img = container.querySelector('img');
+                if (img) {
+                    img.style.display = 'none';
+                }
+            }, 50);
+            
             // Add logo overlay if enabled
-            if (showLogo && logoUrl) {
-                console.log('Adding logo to QR code...');
+            if (showLogo && logoUrl && logoUrl.length > 0) {
+                console.log('Attempting to add logo...');
                 setTimeout(() => {
                     addLogoToQR(size);
-                }, 200);
+                }, 500);
+            } else {
+                console.log('Logo not added. showLogo:', showLogo, 'logoUrl:', logoUrl);
+                logoLoaded = true; // Mark as complete even without logo
             }
         }
         
@@ -286,34 +301,102 @@ function qrcode_display_page( $keyword, $short_url, $size ) {
             const canvas = document.querySelector('#qrcode canvas');
             if (!canvas) {
                 console.error('Canvas not found');
+                logoLoaded = true;
                 return;
             }
             
+            console.log('Canvas found, loading logo...');
             const ctx = canvas.getContext('2d');
+            
+            // Create a temporary canvas to convert the image
+            const tempCanvas = document.createElement('canvas');
+            const tempCtx = tempCanvas.getContext('2d');
             const logo = new Image();
+            
             logo.crossOrigin = "anonymous";
             
             logo.onload = function() {
-                console.log('Logo loaded successfully');
-                // Logo size is 30% of QR code size
-                const logoSize = qrSize * 0.3;
-                const x = (qrSize - logoSize) / 2;
-                const y = (qrSize - logoSize) / 2;
-                
-                // Draw white background for logo
-                ctx.fillStyle = '#ffffff';
-                ctx.fillRect(x - 5, y - 5, logoSize + 10, logoSize + 10);
-                
-                // Draw logo
-                ctx.drawImage(logo, x, y, logoSize, logoSize);
+                console.log('Logo loaded successfully, converting to data URL...');
+                try {
+                    // Set temp canvas size to logo size
+                    tempCanvas.width = logo.width;
+                    tempCanvas.height = logo.height;
+                    
+                    console.log('Drawing to temp canvas...');
+                    // Draw logo to temp canvas
+                    tempCtx.drawImage(logo, 0, 0);
+                    
+                    console.log('Converting temp canvas to data URL...');
+                    // Convert to data URL (this will work if CORS is enabled)
+                    const dataURL = tempCanvas.toDataURL('image/png');
+                    console.log('Data URL created successfully, length:', dataURL.length);
+                    
+                    // Draw directly to main canvas from data URL
+                    const finalLogo = new Image();
+                    finalLogo.onload = function() {
+                        console.log('Final logo loaded from data URL');
+                        const logoSize = qrSize * 0.3;
+                        const x = (qrSize - logoSize) / 2;
+                        const y = (qrSize - logoSize) / 2;
+                        
+                        // Get the actual canvas again to make sure we have it
+                        const mainCanvas = document.querySelector('#qrcode canvas');
+                        if (!mainCanvas) {
+                            console.error('Main canvas not found!');
+                            logoLoaded = true;
+                            return;
+                        }
+                        console.log('Main canvas dimensions:', mainCanvas.width, 'x', mainCanvas.height);
+                        console.log('Drawing logo at position:', x, y, 'with size:', logoSize);
+                        
+                        const mainCtx = mainCanvas.getContext('2d');
+                        
+                        // Draw white background for logo
+                        mainCtx.fillStyle = '#ffffff';
+                        mainCtx.fillRect(x - 5, y - 5, logoSize + 10, logoSize + 10);
+                        console.log('White background drawn');
+                        
+                        // Draw logo
+                        mainCtx.drawImage(finalLogo, x, y, logoSize, logoSize);
+                        console.log('Logo drawn successfully on main canvas!');
+                        
+                        // Force a visual refresh
+                        mainCanvas.style.display = 'none';
+                        mainCanvas.offsetHeight; // Force reflow
+                        mainCanvas.style.display = 'block';
+                        
+                        logoLoaded = true;
+                    };
+                    finalLogo.onerror = function() {
+                        console.error('Failed to load final logo from data URL');
+                        logoLoaded = true;
+                    };
+                    finalLogo.src = dataURL;
+                    
+                } catch(e) {
+                    console.error('Error converting logo (CORS issue):', e);
+                    console.log('Drawing logo directly (download may not work)...');
+                    
+                    // Fallback: draw directly
+                    const logoSize = qrSize * 0.3;
+                    const x = (qrSize - logoSize) / 2;
+                    const y = (qrSize - logoSize) / 2;
+                    
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(x - 5, y - 5, logoSize + 10, logoSize + 10);
+                    ctx.drawImage(logo, x, y, logoSize, logoSize);
+                    console.warn('Logo drawn but canvas is tainted - download will fail');
+                    logoLoaded = true;
+                }
             };
             
             logo.onerror = function() {
-                console.error('Failed to load logo from URL:', logoUrl);
-                alert('Unable to load logo. Please check the logo URL in settings.\n\nURL: ' + logoUrl);
+                console.error('Failed to load logo with CORS');
+                logoLoaded = true;
+                alert('Unable to load logo. Make sure the image URL is correct and the server allows CORS.\n\nTo fix this:\n1. Host the logo on the same domain as YOURLS, or\n2. Enable CORS on your image server');
             };
             
-            console.log('Loading logo from:', logoUrl);
+            console.log('Setting logo src to:', logoUrl);
             logo.src = logoUrl;
         }
         
@@ -336,17 +419,30 @@ function qrcode_display_page( $keyword, $short_url, $size ) {
             generateQR(size, e.target.checked);
         });
         
-        // Download button
+        // Download button - wait for logo to load
         document.getElementById('download-btn').addEventListener('click', function() {
+            console.log('Download button clicked');
+            
             const canvas = document.querySelector('#qrcode canvas');
+            console.log('Canvas found for download:', canvas !== null);
+            
             if (canvas) {
-                const url = canvas.toDataURL('image/png');
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = 'qrcode-<?php echo htmlspecialchars( $keyword ); ?>.png';
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
+                try {
+                    const url = canvas.toDataURL('image/png');
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'qrcode-<?php echo htmlspecialchars( $keyword ); ?>.png';
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    console.log('Download initiated');
+                } catch(e) {
+                    console.error('Download error:', e);
+                    alert('Error downloading QR code: ' + e.message);
+                }
+            } else {
+                console.error('Canvas not found');
+                alert('QR code not ready. Please wait a moment and try again.');
             }
         });
     </script>
