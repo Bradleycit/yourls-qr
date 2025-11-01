@@ -19,6 +19,229 @@ function qrcode_action_link( $actions, $keyword, $url, $ip, $clicks, $timestamp 
     return $actions;
 }
 
+// Add inline QR code preview in admin table
+yourls_add_action( 'html_head', 'qrcode_add_inline_scripts' );
+function qrcode_add_inline_scripts() {
+    // Only load on admin index page
+    if( !yourls_is_admin() || basename( $_SERVER['SCRIPT_NAME'] ) != 'index.php' ) {
+        return;
+    }
+    
+    $logo_url = qrcode_get_logo_url();
+    ?>
+    <style>
+        .qrcode-preview {
+            display: inline-block;
+            margin-left: 10px;
+            vertical-align: middle;
+            cursor: pointer;
+            position: relative;
+        }
+        .qrcode-preview canvas {
+            border: 1px solid #ddd;
+            border-radius: 4px;
+        }
+        .qrcode-popup {
+            display: none;
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.3);
+            z-index: 10000;
+            max-width: 90%;
+            max-height: 90%;
+        }
+        .qrcode-popup.active {
+            display: block;
+        }
+        .qrcode-overlay {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0,0,0,0.5);
+            z-index: 9999;
+        }
+        .qrcode-overlay.active {
+            display: block;
+        }
+        .qrcode-popup-close {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            background: #f44336;
+            color: white;
+            border: none;
+            border-radius: 50%;
+            width: 30px;
+            height: 30px;
+            cursor: pointer;
+            font-size: 18px;
+            line-height: 1;
+        }
+        .qrcode-popup-download {
+            margin-top: 15px;
+            padding: 10px 20px;
+            background: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <script>
+        const qrcodeLogoUrl = "<?php echo addslashes( $logo_url ); ?>";
+        
+        function generateInlineQR(keyword, shortUrl, containerId, size) {
+            const container = document.getElementById(containerId);
+            if (!container) return;
+            
+            container.innerHTML = '';
+            
+            const qr = new QRCode(container, {
+                text: shortUrl,
+                width: size,
+                height: size,
+                colorDark: "#000000",
+                colorLight: "#ffffff",
+                correctLevel: QRCode.CorrectLevel.H
+            });
+            
+            // Hide the img element
+            setTimeout(() => {
+                const img = container.querySelector('img');
+                if (img) img.style.display = 'none';
+                
+                // Add logo if configured
+                if (qrcodeLogoUrl && qrcodeLogoUrl.length > 0) {
+                    addLogoToInlineQR(container, size);
+                }
+            }, 100);
+        }
+        
+        function addLogoToInlineQR(container, qrSize) {
+            const canvas = container.querySelector('canvas');
+            if (!canvas) return;
+            
+            const tempCanvas = document.createElement('canvas');
+            const tempCtx = tempCanvas.getContext('2d');
+            const logo = new Image();
+            logo.crossOrigin = "anonymous";
+            
+            logo.onload = function() {
+                try {
+                    tempCanvas.width = logo.width;
+                    tempCanvas.height = logo.height;
+                    tempCtx.drawImage(logo, 0, 0);
+                    const dataURL = tempCanvas.toDataURL('image/png');
+                    
+                    const finalLogo = new Image();
+                    finalLogo.onload = function() {
+                        const logoSize = qrSize * 0.3;
+                        const x = (qrSize - logoSize) / 2;
+                        const y = (qrSize - logoSize) / 2;
+                        
+                        const ctx = canvas.getContext('2d');
+                        ctx.fillStyle = '#ffffff';
+                        ctx.fillRect(x - 5, y - 5, logoSize + 10, logoSize + 10);
+                        ctx.drawImage(finalLogo, x, y, logoSize, logoSize);
+                    };
+                    finalLogo.src = dataURL;
+                } catch(e) {
+                    console.error('Error adding logo to inline QR:', e);
+                }
+            };
+            
+            logo.onerror = function() {
+                console.error('Failed to load logo for inline QR');
+            };
+            
+            logo.src = qrcodeLogoUrl;
+        }
+        
+        function showQRPopup(keyword, shortUrl) {
+            const overlay = document.getElementById('qrcode-overlay');
+            const popup = document.getElementById('qrcode-popup');
+            const popupContainer = document.getElementById('qrcode-popup-content');
+            
+            overlay.classList.add('active');
+            popup.classList.add('active');
+            
+            generateInlineQR(keyword, shortUrl, 'qrcode-popup-content', 400);
+            
+            // Set download button
+            const downloadBtn = document.getElementById('qrcode-popup-download-btn');
+            downloadBtn.onclick = function() {
+                const canvas = popupContainer.querySelector('canvas');
+                if (canvas) {
+                    const url = canvas.toDataURL('image/png');
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'qrcode-' + keyword + '.png';
+                    a.click();
+                }
+            };
+        }
+        
+        function closeQRPopup() {
+            document.getElementById('qrcode-overlay').classList.remove('active');
+            document.getElementById('qrcode-popup').classList.remove('active');
+        }
+        
+        // Initialize QR codes after page load
+        document.addEventListener('DOMContentLoaded', function() {
+            // Add overlay and popup to page
+            const overlay = document.createElement('div');
+            overlay.id = 'qrcode-overlay';
+            overlay.className = 'qrcode-overlay';
+            overlay.onclick = closeQRPopup;
+            document.body.appendChild(overlay);
+            
+            const popup = document.createElement('div');
+            popup.id = 'qrcode-popup';
+            popup.className = 'qrcode-popup';
+            popup.innerHTML = '<button class="qrcode-popup-close" onclick="closeQRPopup()">×</button>' +
+                             '<h3 style="margin-top:0;">QR Code</h3>' +
+                             '<div id="qrcode-popup-content" style="text-align:center;"></div>' +
+                             '<button id="qrcode-popup-download-btn" class="qrcode-popup-download">Download QR Code</button>';
+            document.body.appendChild(popup);
+            
+            // Generate QR codes for all existing URLs
+            document.querySelectorAll('tr[id^="id-"]').forEach(function(row) {
+                const keyword = row.id.replace('id-', '');
+                const urlCell = row.querySelector('td.url small a');
+                if (urlCell) {
+                    const shortUrl = urlCell.href;
+                    const containerId = 'qr-' + keyword;
+                    
+                    // Add QR preview span
+                    const qrSpan = document.createElement('span');
+                    qrSpan.className = 'qrcode-preview';
+                    qrSpan.id = containerId;
+                    qrSpan.title = 'Click to enlarge';
+                    qrSpan.onclick = function() {
+                        showQRPopup(keyword, shortUrl);
+                    };
+                    
+                    urlCell.parentNode.appendChild(qrSpan);
+                    
+                    // Generate small QR code
+                    generateInlineQR(keyword, shortUrl, containerId, 60);
+                }
+            });
+        });
+    </script>
+    <?php
+}
+
 // Add admin page
 yourls_add_action( 'plugins_loaded', 'qrcode_add_page' );
 function qrcode_add_page() {
