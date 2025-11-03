@@ -1,11 +1,11 @@
 <?php
 /*
 Plugin Name: QR Code Generator
-Plugin URI: https://git.htbrdd.com/bradley/yourls-qr
+Plugin URI: https://github.com/yourname/yourls-qr-code
 Description: Generates QR codes for shortened URLs with logo overlay support
 Version: 1.5
 Author: Your Name
-Author URI: https://bradleycit.com
+Author URI: https://yoursite.com
 */
 
 // No direct call
