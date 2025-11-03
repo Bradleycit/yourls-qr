@@ -6,7 +6,7 @@
 
 ---
 
-![Plugin Demo](https://i.imgur.com/dwbUMap.png)  
+![Plugin Demo](https://i.imgur.com/nJxqK8H.png)  
 *Example QR with logo overlay (download only)*
 
 ---
