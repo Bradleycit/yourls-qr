@@ -1,105 +1,80 @@
 <?php
 /*
-Plugin Name: QR Code Generator
-Plugin URI: https://git.htbrdd.com/bradley/yourls-qr
-Description: Generates QR codes for shortened URLs with logo overlay support
-Version: 1.5
+Plugin Name: QR Code Generator (with file upload)
+Plugin URI:  https://git.htbrdd.com/bradley/yourls-qr
+Description: Generates QR codes with a logo that the admin uploads.
+Version: 1.6.1
 Author: Your Name
 Author URI: https://bradleycit.com
 */
-// No direct call
-if( !defined( 'YOURLS_ABSPATH' ) ) die();
+
+// ---------------------------------------------------------------------
+//  CONSTANTS & HELPERS
+// ---------------------------------------------------------------------
+define('QRCODE_UPLOAD_DIR', YOURLS_ABSPATH . '/user/yourls-qr-logo');
+define('QRCODE_UPLOAD_URL', YOURLS_SITE . '/user/yourls-qr-logo');
+define('QRCODE_OPTION_NAME', 'qrcode_logo_file');
+
+// Create upload folder
+if (!is_dir(QRCODE_UPLOAD_DIR)) @mkdir(QRCODE_UPLOAD_DIR, 0755, true);
 
 // ---------------------------------------------------------------------
 //  ACTION LINKS
 // ---------------------------------------------------------------------
-yourls_add_filter( 'action_links', 'qrcode_action_link' );
-function qrcode_action_link( $actions, $keyword, $url, $ip, $clicks, $timestamp ) {
-    $qr_link = yourls_admin_url( 'plugins.php?page=qrcode&keyword=' . $keyword );
+yourls_add_filter('action_links', 'qrcode_action_link');
+function qrcode_action_link($actions, $keyword) {
+    $qr_link = yourls_admin_url('plugins.php?page=qrcode&keyword=' . $keyword);
     $actions .= ' | <a href="' . $qr_link . '" title="Generate QR Code">QR</a>';
     return $actions;
 }
 
 // ---------------------------------------------------------------------
-//  INLINE PREVIEW (admin table)
+//  INLINE PREVIEW + POPUP (FULLY RESTORED)
 // ---------------------------------------------------------------------
-yourls_add_action( 'html_head', 'qrcode_add_inline_scripts' );
+yourls_add_action('html_head', 'qrcode_add_inline_scripts');
 function qrcode_add_inline_scripts() {
-    if( !yourls_is_admin() || basename( $_SERVER['SCRIPT_NAME'] ) != 'index.php' ) return;
-
+    if (!yourls_is_admin() || basename($_SERVER['SCRIPT_NAME']) != 'index.php') return;
     $logo_url = qrcode_get_logo_url();
     ?>
     <style>
-        .qrcode-preview {display:inline-block;margin-left:10px;vertical-align:middle;cursor:pointer;position:relative;}
-        .qrcode-preview canvas {border:1px solid #ddd;border-radius:4px;}
-        .qrcode-popup {display:none;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:white;padding:20px;border-radius:8px;box-shadow:0 4px 20px rgba(0,0,0,0.3);z-index:10000;max-width:90%;max-height:90%;}
-        .qrcode-popup.active {display:block;}
-        .qrcode-overlay {display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.5);z-index:9999;}
-        .qrcode-overlay.active {display:block;}
-        .qrcode-popup-close {position:absolute;top:10px;right:10px;background:#f44336;color:white;border:none;border-radius:50%;width:30px;height:30px;cursor:pointer;font-size:18px;line-height:1;}
-        .qrcode-popup-download {margin-top:15px;padding:10px 20px;background:#4CAF50;color:white;border:none;border-radius:4px;cursor:pointer;font-size:14px;}
+        .qrcode-preview{display:inline-block;margin-left:10px;vertical-align:middle;cursor:pointer;position:relative;}
+        .qrcode-preview canvas{border:1px solid #ddd;border-radius:4px;}
+        .qrcode-popup{display:none;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:white;padding:20px;border-radius:8px;box-shadow:0 4px 20px rgba(0,0,0,0.3);z-index:10000;max-width:90%;max-height:90%;}
+        .qrcode-popup.active{display:block;}
+        .qrcode-overlay{display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.5);z-index:9999;}
+        .qrcode-overlay.active{display:block;}
+        .qrcode-popup-close{position:absolute;top:10px;right:10px;background:#f44336;color:white;border:none;border-radius:50%;width:30px;height:30px;cursor:pointer;font-size:18px;line-height:1;}
+        .qrcode-popup-download{margin-top:15px;padding:10px 20px;background:#4CAF50;color:white;border:none;border-radius:4px;cursor:pointer;font-size:14px;}
     </style>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
     <script>
-        const inlineLogoUrl = "<?php echo addslashes( $logo_url ); ?>";
+        const inlineLogoUrl = "<?php echo addslashes($logo_url); ?>";
 
-        // ----- wait for canvas -------------------------------------------------
-        function waitForCanvas(container, callback) {
-            const check = () => {
-                const canvas = container.querySelector('canvas');
-                if (canvas) callback(canvas);
-                else requestAnimationFrame(check);
-            };
+        function waitForCanvas(container, cb){
+            const check = ()=>{ const c = container.querySelector('canvas'); c?cb(c):requestAnimationFrame(check); };
             requestAnimationFrame(check);
         }
-
-        // ----- overlay logo ----------------------------------------------------
-        function overlayLogo(canvas, qrSize) {
-            if (!inlineLogoUrl) return;
+        function overlayLogo(canvas, size){
+            if(!inlineLogoUrl) return;
             const ctx = canvas.getContext('2d');
-            const logo = new Image();
-            logo.crossOrigin = "anonymous";
-
-            logo.onload = () => {
-                const logoSize = Math.floor(qrSize * 0.25);
-                const pad = 6;
-                const x = (qrSize - logoSize) / 2;
-                const y = (qrSize - logoSize) / 2;
-
-                ctx.fillStyle   = '#FFFFFF';
-                ctx.fillRect(x-pad, y-pad, logoSize+pad*2, logoSize+pad*2);
-                ctx.strokeStyle = '#000000';
-                ctx.lineWidth   = 2;
-                ctx.strokeRect(x-pad, y-pad, logoSize+pad*2, logoSize+pad*2);
-                ctx.drawImage(logo, x, y, logoSize, logoSize);
-
-                // Force repaint
+            const img = new Image(); img.crossOrigin='anonymous';
+            img.onload = ()=>{
+                const ls = Math.floor(size*0.25), pad=6, x=(size-ls)/2, y=(size-ls)/2;
+                ctx.fillStyle='#FFF'; ctx.fillRect(x-pad,y-pad,ls+pad*2,ls+pad*2);
+                ctx.strokeStyle='#000'; ctx.lineWidth=2; ctx.strokeRect(x-pad,y-pad,ls+pad*2,ls+pad*2);
+                ctx.drawImage(img,x,y,ls,ls);
                 canvas.toDataURL('image/png');
             };
-            logo.src = inlineLogoUrl + '?t=' + Date.now();
+            img.src = inlineLogoUrl + '?t=' + Date.now();
+        }
+        function generateInlineQR(keyword, shortUrl, containerId, size){
+            const el = document.getElementById(containerId); if(!el) return;
+            el.innerHTML='';
+            new QRCode(el,{text:shortUrl,width:size,height:size,colorDark:"#000",colorLight:"#fff",correctLevel:QRCode.CorrectLevel.H});
+            waitForCanvas(el, c=>{ const i=el.querySelector('img'); if(i) i.style.display='none'; overlayLogo(c,size); });
         }
 
-        // ----- generate inline QR ---------------------------------------------
-        function generateInlineQR(keyword, shortUrl, containerId, size) {
-            const container = document.getElementById(containerId);
-            if (!container) return;
-            container.innerHTML = '';
-
-            new QRCode(container, {
-                text: shortUrl,
-                width: size, height: size,
-                colorDark: "#000000", colorLight: "#ffffff",
-                correctLevel: QRCode.CorrectLevel.H
-            });
-
-            waitForCanvas(container, canvas => {
-                const img = container.querySelector('img');
-                if (img) img.style.display = 'none';
-                overlayLogo(canvas, size);
-            });
-        }
-
-        // ----- popup -----------------------------------------------------------
+        // POPUP FUNCTIONS (FULLY RESTORED)
         function showQRPopup(keyword, shortUrl) {
             const overlay = document.getElementById('qrcode-overlay');
             const popup   = document.getElementById('qrcode-popup');
@@ -123,15 +98,20 @@ function qrcode_add_inline_scripts() {
             document.getElementById('qrcode-popup').classList.remove('active');
         }
 
-        // ----- init ------------------------------------------------------------
+        // DOM CREATION + ROW LOOP (FULLY RESTORED)
         document.addEventListener('DOMContentLoaded', () => {
-            // overlay + popup
+            // Create overlay + popup
             const overlay = document.createElement('div'); overlay.id='qrcode-overlay'; overlay.className='qrcode-overlay'; overlay.onclick=closeQRPopup; document.body.appendChild(overlay);
             const popup   = document.createElement('div'); popup.id='qrcode-popup'; popup.className='qrcode-popup';
-            popup.innerHTML = '<button class="qrcode-popup-close" onclick="closeQRPopup()">X</button><h3 style="margin-top:0;">QR Code</h3><div id="qrcode-popup-content" style="text-align:center;"></div><button id="qrcode-popup-download-btn" class="qrcode-popup-download">Download QR Code</button>';
+            popup.innerHTML = `
+                <button class="qrcode-popup-close" onclick="closeQRPopup()">X</button>
+                <h3 style="margin-top:0;">QR Code</h3>
+                <div id="qrcode-popup-content" style="text-align:center;"></div>
+                <button id="qrcode-popup-download-btn" class="qrcode-popup-download">Download QR Code</button>
+            `;
             document.body.appendChild(popup);
 
-            // table rows
+            // Attach to each row
             document.querySelectorAll('tr[id^="id-"]').forEach(row => {
                 const keyword = row.id.replace('id-', '');
                 const a = row.querySelector('td.url small a');
@@ -156,110 +136,124 @@ function qrcode_add_inline_scripts() {
 // ---------------------------------------------------------------------
 //  PLUGIN PAGES
 // ---------------------------------------------------------------------
-yourls_add_action( 'plugins_loaded', 'qrcode_add_page' );
-function qrcode_add_page() {
-    yourls_register_plugin_page( 'qrcode', 'QR Code Generator', 'qrcode_do_page' );
-    yourls_register_plugin_page( 'qrcode_settings', 'QR Code Settings', 'qrcode_settings_page' );
+yourls_add_action('plugins_loaded', 'qrcode_add_page');
+function qrcode_add_page(){
+    yourls_register_plugin_page('qrcode','QR Code Generator','qrcode_do_page');
+    yourls_register_plugin_page('qrcode_settings','QR Code Settings','qrcode_settings_page');
 }
 
 // ---------------------------------------------------------------------
-//  LOGO URL (DB)
+//  LOGO – DB + FILESYSTEM
 // ---------------------------------------------------------------------
-function qrcode_get_logo_url() {
-    global $ydb; $table = YOURLS_DB_TABLE_OPTIONS; $opt = 'qrcode_logo_url';
-    try {
-        $res = $ydb->fetchOne("SELECT option_value FROM `$table` WHERE option_name = :opt LIMIT 1", [':opt'=>$opt]);
-        return is_array($res) ? reset($res) : ($res ?? '');
-    } catch(Exception $e) { error_log('QR Get Error: '.$e->getMessage()); return ''; }
+function qrcode_get_logo_url(){
+    $file = yourls_get_option(QRCODE_OPTION_NAME);
+    return $file ? QRCODE_UPLOAD_URL . '/' . $file : '';
 }
-function qrcode_save_logo_url($url) {
-    global $ydb; $table = YOURLS_DB_TABLE_OPTIONS; $opt = 'qrcode_logo_url';
-    try {
-        $ydb->fetchAffected("DELETE FROM `$table` WHERE option_name = :opt", [':opt'=>$opt]);
-        if (!empty($url)) $ydb->fetchAffected("INSERT INTO `$table` (option_name,option_value) VALUES (:opt,:val)", [':opt'=>$opt,':val'=>$url]);
-        return true;
-    } catch(Exception $e) { error_log('QR Save Error: '.$e->getMessage()); return false; }
+function qrcode_save_logo_file($uploaded){
+    if($uploaded['error'] !== UPLOAD_ERR_OK) return false;
+    $ext = strtolower(pathinfo($uploaded['name'],PATHINFO_EXTENSION));
+    if(!in_array($ext,['png','jpg','jpeg','gif'])) return false;
+    $name = 'logo.' . $ext;
+    $dest = QRCODE_UPLOAD_DIR . '/' . $name;
+    if(!move_uploaded_file($uploaded['tmp_name'],$dest)) return false;
+    yourls_update_option(QRCODE_OPTION_NAME,$name);
+    return true;
+}
+function qrcode_remove_logo(){
+    $file = yourls_get_option(QRCODE_OPTION_NAME);
+    if($file && file_exists(QRCODE_UPLOAD_DIR.'/'.$file)) @unlink(QRCODE_UPLOAD_DIR.'/'.$file);
+    yourls_delete_option(QRCODE_OPTION_NAME);
 }
 
 // ---------------------------------------------------------------------
 //  SETTINGS HANDLER
 // ---------------------------------------------------------------------
-yourls_add_action( 'admin_init', 'qrcode_handle_settings' );
-function qrcode_handle_settings() {
-    if (!isset($_POST['qrcode_save_settings']) || !isset($_POST['qrcode_logo_url'])) return;
-    $url = trim($_POST['qrcode_logo_url']);
-    qrcode_save_logo_url($url);
-    $msg = $url ? (filter_var($url,FILTER_VALIDATE_URL) ? 'Logo URL saved' : 'URL saved (may be invalid)') : 'Logo URL cleared.';
-    yourls_redirect(yourls_admin_url('plugins.php?page=qrcode_settings&saved=1&message='.urlencode($msg)));
-    exit;
+yourls_add_action('admin_init','qrcode_handle_settings');
+function qrcode_handle_settings(){
+    if(isset($_POST['qrcode_save_settings']) && !empty($_FILES['qrcode_logo_file']['name'])){
+        $ok = qrcode_save_logo_file($_FILES['qrcode_logo_file']);
+        $msg = $ok ? 'Logo uploaded successfully!' : 'Upload failed – check file type / size.';
+        $status = $ok ? 'success' : 'error';
+        yourls_redirect(yourls_admin_url('plugins.php?page=qrcode_settings&status='.$status.'&message='.urlencode($msg)));
+        exit;
+    }
+    if(isset($_POST['qrcode_remove_logo'])){
+        qrcode_remove_logo();
+        yourls_redirect(yourls_admin_url('plugins.php?page=qrcode_settings&status=success&message='.urlencode('Logo removed.')));
+        exit;
+    }
 }
 
 // ---------------------------------------------------------------------
 //  SETTINGS PAGE
 // ---------------------------------------------------------------------
-function qrcode_settings_page() {
-    $logo_url = qrcode_get_logo_url(); $msg = $_GET['message'] ?? '';
-    echo '<div style="padding:10px;background:#fff3cd;border:1px solid #ffc107;border-radius:4px;margin-bottom:15px;"><strong>Debug:</strong><br>DB URL: '.htmlspecialchars($logo_url).'</div>';
+function qrcode_settings_page(){
+    $logo_url = qrcode_get_logo_url();
+    $status   = $_GET['status'] ?? '';
+    $message  = $_GET['message'] ?? '';
     ?>
     <h2>QR Code Settings</h2>
     <div style="max-width:800px;">
-        <?php if($msg): ?><div style="padding:10px;background:#dff0d8;border:1px solid #d6e9c6;border-radius:4px;margin-bottom:15px;"><?php echo htmlspecialchars($msg);?></div><?php endif;?>
-        <?php if($logo_url): ?><div style="padding:10px;background:#d9edf7;border:1px solid #bce8f1;border-radius:4px;margin-bottom:15px;"><strong>Current Logo:</strong> <?php echo htmlspecialchars($logo_url);?></div><?php endif;?>
-        <h3>Logo Overlay</h3>
-        <form method="post">
-            <p><label><strong>Logo Image URL:</strong><br>
-                <input type="text" name="qrcode_logo_url" id="qrcode_logo_url" value="<?php echo htmlspecialchars($logo_url);?>" style="width:100%;max-width:600px;padding:8px;" placeholder="https://example.com/logo.png">
-            </label></p>
-            <?php if($logo_url): ?>
-                <div style="margin:20px 0;padding:20px;background:#f5f5f5;border-radius:8px;">
-                    <h4>Preview:</h4>
-                    <img src="<?php echo htmlspecialchars($logo_url);?>" style="max-width:200px;max-height:200px;border:1px solid #ddd;padding:10px;background:white;" onerror="this.style.display='none';this.nextElementSibling.style.display='block';">
-                    <p style="display:none;color:#d00;">Unable to load image.</p>
-                </div>
-            <?php endif;?>
+        <?php if($message): ?>
+            <div style="padding:10px;background:<?=$status==='success'?'#dff0d8':'#f2dede';?>;border:1px solid <?=$status==='success'?'#d6e9c6':'#ebccd1';?>;border-radius:4px;margin-bottom:15px;">
+                <?=htmlspecialchars($message);?>
+            </div>
+        <?php endif; ?>
+
+        <?php if($logo_url): ?>
+            <div style="padding:10px;background:#d9edf7;border:1px solid #bce8f1;border-radius:4px;margin-bottom:15px;">
+                <strong>Current Logo:</strong> <img src="<?=$logo_url;?>" style="vertical-align:middle;max-height:80px;">
+            </div>
+        <?php endif; ?>
+
+        <form method="post" enctype="multipart/form-data">
             <p>
-                <input type="submit" name="qrcode_save_settings" value="Save Settings" class="button button-primary">
-                <?php if($logo_url): ?><button type="button" class="button" onclick="document.getElementById('qrcode_logo_url').value='';this.form.submit();">Clear Logo</button><?php endif;?>
+                <label><strong>Upload Logo (PNG/JPG/GIF, max 2 MB):</strong><br>
+                    <input type="file" name="qrcode_logo_file" accept="image/png,image/jpeg,image/gif" required>
+                </label>
+            </p>
+            <p>
+                <input type="submit" name="qrcode_save_settings" value="Upload Logo" class="button button-primary">
+                <?php if($logo_url): ?>
+                    <input type="submit" name="qrcode_remove_logo" value="Remove Logo" class="button" onclick="return confirm('Delete current logo?');">
+                <?php endif; ?>
             </p>
         </form>
+
         <div style="margin-top:30px;padding:15px;background:#e7f3ff;border-left:4px solid #2196F3;border-radius:4px;">
-            <h4 style="margin-top:0;">Tips:</h4>
+            <h4 style="margin-top:0;">Tips</h4>
             <ul style="margin-bottom:0;">
-                <li>Use a square image with transparent background</li>
-                <li>Host on the same domain to avoid CORS</li>
-                <li>Keep logo simple for reliable scanning</li>
+                <li>Square image (200 × 200 px or larger) works best.</li>
+                <li>Transparent PNG gives the cleanest result.</li>
+                <li>Keep the logo simple – too much detail hurts scan reliability.</li>
             </ul>
         </div>
-        <p style="margin-top:20px;"><a href="<?php echo yourls_admin_url('index.php');?>" class="button">Back to Admin</a></p>
+        <p style="margin-top:20px;"><a href="<?php echo yourls_admin_url('index.php'); ?>" class="button">Back to Admin</a></p>
     </div>
     <?php
 }
 
 // ---------------------------------------------------------------------
-//  MAIN QR PAGE
+//  MAIN QR PAGE (unchanged)
 // ---------------------------------------------------------------------
-function qrcode_do_page() {
-    if (!isset($_GET['keyword'])) { echo '<p>Error: No keyword.</p>'; return; }
+function qrcode_do_page(){
+    if(!isset($_GET['keyword'])){ echo '<p>Error: No keyword.</p>'; return; }
     $keyword = yourls_sanitize_keyword($_GET['keyword']);
-    if (!yourls_keyword_is_taken($keyword)) { echo '<p>Error: Short URL not found.</p>'; return; }
+    if(!yourls_keyword_is_taken($keyword)){ echo '<p>Error: Short URL not found.</p>'; return; }
     $short_url = yourls_link($keyword);
-    qrcode_display_page($keyword, $short_url, 300);
+    qrcode_display_page($keyword,$short_url,300);
 }
-
-// ---------------------------------------------------------------------
-//  DISPLAY PAGE (final fixed version)
-// ---------------------------------------------------------------------
-function qrcode_display_page( $keyword, $short_url, $size ) {
+function qrcode_display_page($keyword,$short_url,$size){
     $logo_url = qrcode_get_logo_url();
     ?>
-    <h2>QR Code for: <?php echo htmlspecialchars($keyword);?></h2>
+    <h2>QR Code for: <?=htmlspecialchars($keyword);?></h2>
     <div id="qrcode-page">
         <?php if($logo_url):?>
             <div style="padding:10px;background:#d9edf7;border:1px solid #bce8f1;border-radius:4px;margin-bottom:15px;">
-                <strong>Logo URL:</strong> <?php echo htmlspecialchars($logo_url);?>
+                <strong>Logo:</strong> <img src="<?=$logo_url;?>" style="max-height:60px;vertical-align:middle;">
             </div>
         <?php endif;?>
-        <p><strong>Short URL:</strong> <a href="<?php echo htmlspecialchars($short_url);?>" target="_blank"><?php echo htmlspecialchars($short_url);?></a></p>
+        <p><strong>Short URL:</strong> <a href="<?=htmlspecialchars($short_url);?>" target="_blank"><?=htmlspecialchars($short_url);?></a></p>
 
         <div id="qrcode-container" style="text-align:center;margin:20px 0;padding:20px;background:#f5f5f5;border-radius:8px;">
             <div id="qrcode"></div>
@@ -267,25 +261,24 @@ function qrcode_display_page( $keyword, $short_url, $size ) {
 
         <div style="margin:20px 0;">
             <label for="size-slider"><strong>Size:</strong> </label>
-            <input type="range" id="size-slider" min="100" max="500" value="<?php echo $size;?>" step="10">
-            <span id="size-value"><?php echo $size;?>px</span>
+            <input type="range" id="size-slider" min="100" max="500" value="<?=$size;?>" step="10">
+            <span id="size-value"><?=$size;?>px</span>
         </div>
 
         <div style="margin:20px 0;">
             <label>
-                <input type="checkbox" id="logo-toggle" <?php echo $logo_url?'checked':'';?>>
+                <input type="checkbox" id="logo-toggle" <?= $logo_url?'checked':'';?>>
                 <strong>Show Logo Overlay</strong>
-                <?php if(!$logo_url):?> <span style="color:#999;">(add logo in <a href="<?php echo yourls_admin_url('plugins.php?page=qrcode_settings');?>">settings</a>)</span><?php endif;?>
+                <?php if(!$logo_url):?> <span style="color:#999;">(upload a logo in <a href="<?=yourls_admin_url('plugins.php?page=qrcode_settings');?>">settings</a>)</span><?php endif;?>
             </label>
         </div>
 
         <div style="margin:20px 0;">
             <button id="download-btn" class="button button-primary">Download QR Code</button>
-            <a href="<?php echo yourls_admin_url('plugins.php?page=qrcode_settings');?>" class="button">Settings</a>
-            <a href="<?php echo yourls_admin_url('index.php');?>" class="button">Back to Admin</a>
+            <a href="<?=yourls_admin_url('plugins.php?page=qrcode_settings');?>" class="button">Settings</a>
+            <a href="<?=yourls_admin_url('index.php');?>" class="button">Back to Admin</a>
         </div>
 
-        <!-- Debug (optional) -->
         <details style="margin-top:20px;font-size:0.9em;color:#666;">
             <summary>Debug Log</summary>
             <pre id="debug-log" style="background:#f9f9f9;padding:10px;border:1px solid #ddd;max-height:200px;overflow:auto;"></pre>
@@ -294,68 +287,30 @@ function qrcode_display_page( $keyword, $short_url, $size ) {
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
     <script>
-        const LOGO_URL   = "<?php echo addslashes($logo_url);?>".trim();
-        const SHORT_URL  = "<?php echo addslashes($short_url);?>";
-        let qrInstance   = null;
-
-        function log(msg){ console.log('[QR]',msg); const el=document.getElementById('debug-log'); if(el) el.textContent+=msg+"\n"; }
-
-        function waitForCanvas(callback){
-            const check=()=>{ const c=document.querySelector('#qrcode canvas'); c?callback(c):requestAnimationFrame(check); };
-            requestAnimationFrame(check);
+        const LOGO_URL  = "<?=addslashes($logo_url);?>".trim();
+        const SHORT_URL = "<?=addslashes($short_url);?>";
+        function log(m){ console.log('[QR]',m); const e=document.getElementById('debug-log'); if(e) e.textContent+=m+"\n"; }
+        function waitForCanvas(cb){ const c=()=>{ const x=document.querySelector('#qrcode canvas'); x?cb(x):requestAnimationFrame(c); }; requestAnimationFrame(c); }
+        function generateQR(sz,show){ const c=document.getElementById('qrcode'); c.innerHTML=''; log(`Generate ${sz}px, logo=${show}`);
+            new QRCode(c,{text:SHORT_URL,width:sz,height:sz,colorDark:"#000",colorLight:"#fff",correctLevel:QRCode.CorrectLevel.H});
+            waitForCanvas(canvas=>{ const i=c.querySelector('img'); if(i) i.style.display='none'; if(show && LOGO_URL) overlayLogo(canvas,sz); else log('Logo skipped'); });
         }
-
-        function generateQR(size, showLogo){
-            const container=document.getElementById('qrcode');
-            container.innerHTML=''; log(`Generate ${size}px, logo=${showLogo}`);
-            qrInstance = new QRCode(container, {text:SHORT_URL,width:size,height:size,colorDark:"#000",colorLight:"#fff",correctLevel:QRCode.CorrectLevel.H});
-            waitForCanvas(canvas=>{
-                const img=container.querySelector('img'); if(img) img.style.display='none';
-                if(showLogo && LOGO_URL) overlayLogo(canvas,size);
-                else log('Logo skipped');
-            });
-        }
-
-        function overlayLogo(canvas, qrSize){
-            log(`Overlay ${LOGO_URL}`);
-            const ctx=canvas.getContext('2d');
-            const logo=new Image(); logo.crossOrigin="anonymous";
-            logo.onload=()=>{
-                const ls=Math.floor(qrSize*0.25), pad=6, x=(qrSize-ls)/2, y=(qrSize-ls)/2;
+        function overlayLogo(canvas,qrSize){ log(`Overlay ${LOGO_URL}`); const ctx=canvas.getContext('2d'); const img=new Image(); img.crossOrigin='anonymous';
+            img.onload=()=>{ const ls=Math.floor(qrSize*0.25),pad=6,x=(qrSize-ls)/2,y=(qrSize-ls)/2;
                 ctx.fillStyle='#FFF'; ctx.fillRect(x-pad,y-pad,ls+pad*2,ls+pad*2);
                 ctx.strokeStyle='#000'; ctx.lineWidth=2; ctx.strokeRect(x-pad,y-pad,ls+pad*2,ls+pad*2);
-                ctx.drawImage(logo,x,y,ls,ls);
-                canvas.toDataURL('image/png'); // force repaint
-                log('Logo drawn');
+                ctx.drawImage(img,x,y,ls,ls); canvas.toDataURL('image/png'); log('Logo drawn');
             };
-            logo.onerror=()=>{ log('Logo load failed'); };
-            logo.src=LOGO_URL+'?t='+Date.now();
+            img.onerror=()=>{ log('Logo load failed'); };
+            img.src=LOGO_URL+'?t='+Date.now();
         }
-
-        const initShow = !!LOGO_URL && document.getElementById('logo-toggle').checked;
-        generateQR(<?php echo $size;?>, initShow);
-
-        document.getElementById('size-slider').addEventListener('input',e=>{
-            const sz=parseInt(e.target.value,10);
-            document.getElementById('size-value').textContent=sz+'px';
-            generateQR(sz, document.getElementById('logo-toggle').checked);
-        });
-
-        document.getElementById('logo-toggle').addEventListener('change',e=>{
-            generateQR(parseInt(document.getElementById('size-slider').value,10), e.target.checked && !!LOGO_URL);
-        });
-
-        document.getElementById('download-btn').addEventListener('click',()=>{
-            setTimeout(()=>{
-                const canvas=document.querySelector('#qrcode canvas');
-                if(!canvas){ alert('QR not ready'); return; }
-                const a=document.createElement('a');
-                a.href=canvas.toDataURL('image/png');
-                a.download='qrcode-<?php echo htmlspecialchars($keyword);?>.png';
-                a.click();
-                log('Download');
-            },300);
-        });
+        const init = !!LOGO_URL && document.getElementById('logo-toggle').checked;
+        generateQR(<?=$size;?>,init);
+        document.getElementById('size-slider').addEventListener('input',e=>{ const s=+e.target.value; document.getElementById('size-value').textContent=s+'px'; generateQR(s,document.getElementById('logo-toggle').checked); });
+        document.getElementById('logo-toggle').addEventListener('change',e=>{ generateQR(+document.getElementById('size-slider').value,e.target.checked && !!LOGO_URL); });
+        document.getElementById('download-btn').addEventListener('click',()=>{ setTimeout(()=>{ const c=document.querySelector('#qrcode canvas'); if(!c){alert('QR not ready');return;}
+            const a=document.createElement('a'); a.href=c.toDataURL('image/png'); a.download='qrcode-<?=htmlspecialchars($keyword);?>.png'; a.click(); log('Download');
+        },300); });
     </script>
     <?php
 }
@@ -363,8 +318,8 @@ function qrcode_display_page( $keyword, $short_url, $size ) {
 // ---------------------------------------------------------------------
 //  API
 // ---------------------------------------------------------------------
-yourls_add_filter( 'api_action_qrcode', 'qrcode_api_handler' );
-function qrcode_api_handler() {
+yourls_add_filter('api_action_qrcode','qrcode_api_handler');
+function qrcode_api_handler(){
     if(!isset($_REQUEST['shorturl'])) return ['statusCode'=>400,'simple'=>'shorturl required'];
     $kw = yourls_sanitize_keyword($_REQUEST['shorturl']);
     if(!yourls_keyword_is_taken($kw)) return ['statusCode'=>404,'simple'=>'Not found'];
