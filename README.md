@@ -30,12 +30,12 @@
 
 1. **Download** the plugin file:
    ```bash
-   wget https://raw.githubusercontent.com/yourname/yourls-qr/main/qrcode-generator.php
+   wget https://git.htbrdd.com/bradley/yourls-qr.git
    ```
 
 2. **Place** it in your YOURLS `user/plugins/` directory:
    ```bash
-   mv qrcode-generator.php /path/to/yourls/user/plugins/
+   mv plugin.php /path/to/yourls/user/plugins/yourls-qr
    ```
 
 3. **Activate** the plugin in YOURLS Admin → **Plugins** page.
@@ -99,7 +99,7 @@ GET /yourls-api.php?action=qrcode&shorturl=abc123
 
 ```
 user/plugins/qrcode-generator/
-├── qrcode-generator.php     ← this plugin
+├── plugin.php     ← this plugin
 └── yourls-qr-logo/          ← auto-created: stores uploaded logo
     └── logo.png
 ```
@@ -157,7 +157,7 @@ Permission is hereby granted, free of charge...
 ---
 
 **Star this repo if you like it!**  
-[Report issues](https://github.com/yourname/yourls-qr/issues) | [Fork on GitHub](https://github.com/yourname/yourls-qr)
+ [Fork on GitHub](https://git.htbrdd.com/bradley/yourls-qr/issues)
 
 ---
 
