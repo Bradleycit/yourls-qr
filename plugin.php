@@ -3,7 +3,7 @@
 Plugin Name: QR Code Generator (with file upload)
 Plugin URI:  https://git.htbrdd.com/bradley/yourls-qr
 Description: Generates QR codes with a logo that the admin uploads.
-Version: 1.6.1
+Version: 1.6.2
 Author: Your Name
 Author URI: https://bradleycit.com
 */
@@ -29,7 +29,7 @@ function qrcode_action_link($actions, $keyword) {
 }
 
 // ---------------------------------------------------------------------
-//  INLINE PREVIEW + POPUP (FULLY RESTORED)
+//  INLINE PREVIEW + POPUP
 // ---------------------------------------------------------------------
 yourls_add_action('html_head', 'qrcode_add_inline_scripts');
 function qrcode_add_inline_scripts() {
@@ -74,7 +74,6 @@ function qrcode_add_inline_scripts() {
             waitForCanvas(el, c=>{ const i=el.querySelector('img'); if(i) i.style.display='none'; overlayLogo(c,size); });
         }
 
-        // POPUP FUNCTIONS (FULLY RESTORED)
         function showQRPopup(keyword, shortUrl) {
             const overlay = document.getElementById('qrcode-overlay');
             const popup   = document.getElementById('qrcode-popup');
@@ -98,9 +97,7 @@ function qrcode_add_inline_scripts() {
             document.getElementById('qrcode-popup').classList.remove('active');
         }
 
-        // DOM CREATION + ROW LOOP (FULLY RESTORED)
         document.addEventListener('DOMContentLoaded', () => {
-            // Create overlay + popup
             const overlay = document.createElement('div'); overlay.id='qrcode-overlay'; overlay.className='qrcode-overlay'; overlay.onclick=closeQRPopup; document.body.appendChild(overlay);
             const popup   = document.createElement('div'); popup.id='qrcode-popup'; popup.className='qrcode-popup';
             popup.innerHTML = `
@@ -111,7 +108,6 @@ function qrcode_add_inline_scripts() {
             `;
             document.body.appendChild(popup);
 
-            // Attach to each row
             document.querySelectorAll('tr[id^="id-"]').forEach(row => {
                 const keyword = row.id.replace('id-', '');
                 const a = row.querySelector('td.url small a');
@@ -234,7 +230,7 @@ function qrcode_settings_page(){
 }
 
 // ---------------------------------------------------------------------
-//  MAIN QR PAGE (unchanged)
+//  MAIN QR PAGE – WITH NEW NOTE
 // ---------------------------------------------------------------------
 function qrcode_do_page(){
     if(!isset($_GET['keyword'])){ echo '<p>Error: No keyword.</p>'; return; }
@@ -251,6 +247,8 @@ function qrcode_display_page($keyword,$short_url,$size){
         <?php if($logo_url):?>
             <div style="padding:10px;background:#d9edf7;border:1px solid #bce8f1;border-radius:4px;margin-bottom:15px;">
                 <strong>Logo:</strong> <img src="<?=$logo_url;?>" style="max-height:60px;vertical-align:middle;">
+                <!-- NEW LINE ADDED BELOW -->
+                <p style="font-size:0.9em;color:#666;margin:8px 0 0;"><em>Note: The logo will appear in the downloaded QR code but not in the preview on screen.</em></p>
             </div>
         <?php endif;?>
         <p><strong>Short URL:</strong> <a href="<?=htmlspecialchars($short_url);?>" target="_blank"><?=htmlspecialchars($short_url);?></a></p>
