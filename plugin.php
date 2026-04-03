@@ -1,545 +1,526 @@
 <?php
 /*
-Plugin Name: QR Code Generator (with Discord - API Version)
-Description: Generates QR codes using QR Server API with Discord notifications
-Version: 1.7.2-api
-Author: Bradley
-*/
+ * Plugin Name: QR Code Generator
+ * Plugin URI: https://github.com/bradleycit
+ * Description: Generates QR codes for short links with logo overlay, inline admin previews, and optional Discord notifications on link creation.
+ * Version: 2.0.0
+ * Author: Bradley
+ * Author URI: https://bradleycit.com
+ */
 
-// This version uses qr-server.com API instead of phpqrcode library
-// No additional files needed!
+if ( !defined( 'YOURLS_ABSPATH' ) ) die();
 
-define('QRCODE_UPLOAD_DIR', YOURLS_ABSPATH . '/user/yourls-qr-logo');
-define('QRCODE_UPLOAD_URL', YOURLS_SITE . '/user/yourls-qr-logo');
-define('QRCODE_OPTION_NAME', 'qrcode_logo_file');
-define('QRCODE_DISCORD_WEBHOOK', 'qrcode_discord_webhook');
+define( 'QRCODE_UPLOAD_DIR', YOURLS_ABSPATH . '/user/yourls-qr-logo' );
+define( 'QRCODE_UPLOAD_URL', YOURLS_SITE . '/user/yourls-qr-logo' );
 
-if (!is_dir(QRCODE_UPLOAD_DIR)) @mkdir(QRCODE_UPLOAD_DIR, 0755, true);
+if ( !is_dir( QRCODE_UPLOAD_DIR ) ) @mkdir( QRCODE_UPLOAD_DIR, 0755, true );
 
-// ---------------------------------------------------------------------
-//  GENERATE QR CODE USING API
-// ---------------------------------------------------------------------
-function qrcode_generate_png_api($url, $size = 400) {
-    try {
-        // Use QR Server API to generate QR code
-        $api_url = 'https://api.qrserver.com/v1/create-qr-code/?size=' . $size . 'x' . $size . '&data=' . urlencode($url);
-        
-        // Check if we can make external requests
-        if (!ini_get('allow_url_fopen') && !function_exists('curl_init')) {
-            error_log('QR Gen: No method available for external requests (allow_url_fopen disabled, curl not available)');
-            return false;
-        }
-        
-        // Try curl first
-        if (function_exists('curl_init')) {
-            $ch = curl_init($api_url);
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-            curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
-            curl_setopt($ch, CURLOPT_TIMEOUT, 10);
-            $qr_image = curl_exec($ch);
-            $http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-            $curl_error = curl_error($ch);
-            curl_close($ch);
-            
-            if ($curl_error) {
-                error_log('QR Gen: cURL error - ' . $curl_error);
-                return false;
-            }
-            
-            if ($http_code !== 200) {
-                error_log('QR Gen: API returned HTTP ' . $http_code);
-                return false;
-            }
-        } else {
-            // Fallback to file_get_contents
-            $qr_image = @file_get_contents($api_url);
-        }
-        
-        if (!$qr_image) {
-            error_log('QR Gen: Failed to fetch from API');
-            return false;
-        }
-        
-        // Verify it's actually an image
-        if (!function_exists('imagecreatefromstring')) {
-            error_log('QR Gen: GD library not available');
-            return false;
-        }
-        
-        $qr = @imagecreatefromstring($qr_image);
-        if (!$qr) {
-            error_log('QR Gen: Failed to create image from API response');
-            return false;
-        }
-        
-        // Add logo if available
-        $logo_file = yourls_get_option(QRCODE_OPTION_NAME);
-        if ($logo_file) {
-            $logo_path = QRCODE_UPLOAD_DIR . '/' . $logo_file;
-            if (file_exists($logo_path)) {
-                $logo = qrcode_load_image($logo_path);
-                if ($logo) {
-                    $logo_size = floor($size * 0.25);
-                    $logo_x = ($size - $logo_size) / 2;
-                    $logo_y = ($size - $logo_size) / 2;
-                    $padding = 6;
-                    
-                    // White background
-                    $white = imagecolorallocate($qr, 255, 255, 255);
-                    imagefilledrectangle($qr, $logo_x - $padding, $logo_y - $padding, 
-                                        $logo_x + $logo_size + $padding, $logo_y + $logo_size + $padding, $white);
-                    
-                    // Black border
-                    $black = imagecolorallocate($qr, 0, 0, 0);
-                    imagerectangle($qr, $logo_x - $padding, $logo_y - $padding,
-                                  $logo_x + $logo_size + $padding, $logo_y + $logo_size + $padding, $black);
-                    
-                    // Resize and place logo
-                    imagecopyresampled($qr, $logo, $logo_x, $logo_y, 0, 0, 
-                                     $logo_size, $logo_size, imagesx($logo), imagesy($logo));
-                    imagedestroy($logo);
-                    error_log('QR Gen: Logo overlay added');
-                }
-            }
-        }
-        
-        // Convert to PNG string
-        ob_start();
-        imagepng($qr, null, 9);
-        $png_data = ob_get_clean();
-        imagedestroy($qr);
-        
-        error_log('QR Gen: Success - generated ' . strlen($png_data) . ' bytes');
-        return $png_data;
-    } catch (Exception $e) {
-        error_log('QR Gen: Exception - ' . $e->getMessage());
-        return false;
-    }
+// -------------------------------------------------------
+// Register admin pages
+// -------------------------------------------------------
+
+yourls_add_action( 'plugins_loaded', 'qrcode_init' );
+
+function qrcode_init() {
+    yourls_register_plugin_page( 'qrcode',          'QR Codes',          'qrcode_do_page' );
+    yourls_register_plugin_page( 'qrcode_settings', 'QR Code Settings',  'qrcode_settings_page' );
 }
 
-function qrcode_load_image($path) {
-    $ext = strtolower(pathinfo($path, PATHINFO_EXTENSION));
-    switch ($ext) {
-        case 'png': return imagecreatefrompng($path);
+// -------------------------------------------------------
+// Hook: send Discord notification on new link creation
+// -------------------------------------------------------
+
+yourls_add_action( 'add_new_link', 'qrcode_on_new_link' );
+
+function qrcode_on_new_link( $args ) {
+    // args: [0]=url, [1]=keyword, [2]=title
+    $keyword = isset( $args[1] ) ? $args[1] : '';
+    if ( empty( $keyword ) ) return;
+
+    $webhook = yourls_get_option( 'qrcode_discord_webhook', '' );
+    if ( empty( $webhook ) ) return;
+
+    $short_url = yourls_link( $keyword );
+    qrcode_send_discord_notification( $keyword, $short_url, $webhook );
+}
+
+// -------------------------------------------------------
+// QR code generation via qrserver.com API
+// -------------------------------------------------------
+
+function qrcode_generate_png( $url, $size = 400 ) {
+    $api_url = 'https://api.qrserver.com/v1/create-qr-code/?size=' . $size . 'x' . $size . '&data=' . urlencode( $url );
+
+    if ( function_exists( 'curl_init' ) ) {
+        $ch = curl_init( $api_url );
+        curl_setopt_array( $ch, array(
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_TIMEOUT        => 10,
+        ) );
+        $data      = curl_exec( $ch );
+        $http_code = curl_getinfo( $ch, CURLINFO_HTTP_CODE );
+        curl_close( $ch );
+        if ( $http_code !== 200 || !$data ) return false;
+    } else {
+        $data = @file_get_contents( $api_url );
+        if ( !$data ) return false;
+    }
+
+    if ( !function_exists( 'imagecreatefromstring' ) ) return false;
+
+    $qr = @imagecreatefromstring( $data );
+    if ( !$qr ) return false;
+
+    // Overlay logo if set
+    $logo_file = yourls_get_option( 'qrcode_logo_file', '' );
+    if ( $logo_file ) {
+        $logo_path = QRCODE_UPLOAD_DIR . '/' . $logo_file;
+        if ( file_exists( $logo_path ) ) {
+            $logo = qrcode_load_image( $logo_path );
+            if ( $logo ) {
+                $logo_size = (int) floor( $size * 0.25 );
+                $pad       = 6;
+                $x         = (int) ( ( $size - $logo_size ) / 2 );
+                $y         = (int) ( ( $size - $logo_size ) / 2 );
+                $white     = imagecolorallocate( $qr, 255, 255, 255 );
+                $black     = imagecolorallocate( $qr, 0, 0, 0 );
+                imagefilledrectangle( $qr, $x - $pad, $y - $pad, $x + $logo_size + $pad, $y + $logo_size + $pad, $white );
+                imagerectangle( $qr, $x - $pad, $y - $pad, $x + $logo_size + $pad, $y + $logo_size + $pad, $black );
+                imagecopyresampled( $qr, $logo, $x, $y, 0, 0, $logo_size, $logo_size, imagesx( $logo ), imagesy( $logo ) );
+                imagedestroy( $logo );
+            }
+        }
+    }
+
+    ob_start();
+    imagepng( $qr, null, 9 );
+    $png = ob_get_clean();
+    imagedestroy( $qr );
+    return $png;
+}
+
+function qrcode_load_image( $path ) {
+    $ext = strtolower( pathinfo( $path, PATHINFO_EXTENSION ) );
+    switch ( $ext ) {
+        case 'png':  return imagecreatefrompng( $path );
         case 'jpg':
-        case 'jpeg': return imagecreatefromjpeg($path);
-        case 'gif': return imagecreatefromgif($path);
-        default: return false;
+        case 'jpeg': return imagecreatefromjpeg( $path );
+        case 'gif':  return imagecreatefromgif( $path );
     }
+    return false;
 }
 
-// ---------------------------------------------------------------------
-//  DISCORD NOTIFICATION
-// ---------------------------------------------------------------------
-function qrcode_send_discord_notification($keyword, $short_url) {
-    $webhook = yourls_get_option(QRCODE_DISCORD_WEBHOOK);
-    if (empty($webhook)) {
-        error_log('QR Discord: No webhook configured');
-        return [false, 'No webhook configured'];
+// -------------------------------------------------------
+// Discord notification
+// -------------------------------------------------------
+
+function qrcode_send_discord_notification( $keyword, $short_url, $webhook = '' ) {
+    if ( empty( $webhook ) ) {
+        $webhook = yourls_get_option( 'qrcode_discord_webhook', '' );
     }
+    if ( empty( $webhook ) ) return array( false, 'No webhook configured' );
 
-    try {
-        $qr_image = qrcode_generate_png_api($short_url, 400);
-        if (!$qr_image) {
-            error_log('QR Discord: Failed to generate PNG');
-            return [false, 'Failed to generate QR code image'];
-        }
+    $png = qrcode_generate_png( $short_url, 400 );
+    if ( !$png ) return array( false, 'Failed to generate QR code image' );
 
-        // Extract domain from short URL
-        $parsed = parse_url($short_url);
-        $domain = $parsed['host'] ?? 'Unknown';
+    $boundary = '----QRBoundary' . uniqid();
+    $hostname = parse_url( $short_url, PHP_URL_HOST );
 
-        $boundary = '----WebKitFormBoundary' . uniqid();
-        $payload = '';
+    $json = json_encode( array(
+        'content' => '',
+        'embeds'  => array( array(
+            'title'       => 'New short link: ' . $keyword,
+            'description' => $short_url,
+            'color'       => 5814783,
+            'image'       => array( 'url' => 'attachment://qrcode.png' ),
+            'footer'      => array( 'text' => $hostname ),
+            'timestamp'   => date( 'c' ),
+        ) ),
+    ) );
 
-        $json_data = json_encode([
-            'content' => 'QR Code Generated',
-            'embeds' => [[
-                'title' => 'QR Code: ' . $keyword . ' (' . $domain . ')',
-                'description' => $short_url,
-                'color' => 5814783,
-                'image' => ['url' => 'attachment://qrcode.png'],
-                'timestamp' => date('c')
-            ]]
-        ]);
+    $body  = "--$boundary\r\n";
+    $body .= "Content-Disposition: form-data; name=\"payload_json\"\r\n";
+    $body .= "Content-Type: application/json\r\n\r\n";
+    $body .= $json . "\r\n";
+    $body .= "--$boundary\r\n";
+    $body .= "Content-Disposition: form-data; name=\"file\"; filename=\"qrcode.png\"\r\n";
+    $body .= "Content-Type: image/png\r\n\r\n";
+    $body .= $png . "\r\n";
+    $body .= "--$boundary--\r\n";
 
-        $payload .= "--$boundary\r\n";
-        $payload .= "Content-Disposition: form-data; name=\"payload_json\"\r\n";
-        $payload .= "Content-Type: application/json\r\n\r\n";
-        $payload .= $json_data . "\r\n";
-
-        $payload .= "--$boundary\r\n";
-        $payload .= "Content-Disposition: form-data; name=\"file\"; filename=\"qrcode.png\"\r\n";
-        $payload .= "Content-Type: image/png\r\n\r\n";
-        $payload .= $qr_image . "\r\n";  // Send image data directly, no temp file needed!
-        $payload .= "--$boundary--\r\n";
-
-        $ch = curl_init($webhook);
-        curl_setopt($ch, CURLOPT_POST, true);
-        curl_setopt($ch, CURLOPT_POSTFIELDS, $payload);
-        curl_setopt($ch, CURLOPT_HTTPHEADER, [
+    $ch = curl_init( $webhook );
+    curl_setopt_array( $ch, array(
+        CURLOPT_POST           => true,
+        CURLOPT_POSTFIELDS     => $body,
+        CURLOPT_HTTPHEADER     => array(
             "Content-Type: multipart/form-data; boundary=$boundary",
-            "Content-Length: " . strlen($payload)
-        ]);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
-        $response = curl_exec($ch);
-        $http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $curl_error = curl_error($ch);
-        curl_close($ch);
-        
-        if ($curl_error) {
-            error_log('QR Discord: cURL error - ' . $curl_error);
-            return [false, 'cURL error: ' . $curl_error];
-        }
-        
-        if ($http_code >= 200 && $http_code < 300) {
-            error_log('QR Discord: Notification sent successfully');
-            return [true, null];
-        } else {
-            error_log('QR Discord: HTTP ' . $http_code . ' - ' . $response);
-            $error_detail = 'HTTP ' . $http_code;
-            if ($response) {
-                $json_response = json_decode($response, true);
-                if (isset($json_response['message'])) {
-                    $error_detail .= ': ' . $json_response['message'];
-                } else {
-                    $error_detail .= ': ' . substr($response, 0, 100);
-                }
-            }
-            return [false, $error_detail];
-        }
-    } catch (Exception $e) {
-        error_log('QR Discord notification failed: ' . $e->getMessage());
-        return [false, 'Exception: ' . $e->getMessage()];
+            "Content-Length: " . strlen( $body ),
+        ),
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_TIMEOUT        => 15,
+    ) );
+    $response  = curl_exec( $ch );
+    $http_code = curl_getinfo( $ch, CURLINFO_HTTP_CODE );
+    $curl_err  = curl_error( $ch );
+    curl_close( $ch );
+
+    if ( $curl_err ) return array( false, 'cURL error: ' . $curl_err );
+    if ( $http_code >= 200 && $http_code < 300 ) return array( true, null );
+
+    $msg = 'HTTP ' . $http_code;
+    if ( $response ) {
+        $decoded = json_decode( $response, true );
+        if ( isset( $decoded['message'] ) ) $msg .= ': ' . $decoded['message'];
     }
+    return array( false, $msg );
 }
 
-// All the rest of your plugin code stays the same...
-// (I'll include the full plugin below)
+// -------------------------------------------------------
+// Inline QR preview in admin link table
+// -------------------------------------------------------
 
-yourls_add_filter('action_links', 'qrcode_action_link');
-function qrcode_action_link($actions, $keyword) {
-    $qr_link = yourls_admin_url('plugins.php?page=qrcode&keyword=' . $keyword);
-    $actions .= ' | <a href="' . $qr_link . '" title="Generate QR Code">QR</a>';
-    return $actions;
-}
+yourls_add_action( 'html_head', 'qrcode_admin_scripts' );
 
-yourls_add_action('html_head', 'qrcode_add_inline_scripts');
-function qrcode_add_inline_scripts() {
-    if (!yourls_is_admin() || basename($_SERVER['SCRIPT_NAME']) != 'index.php') return;
+function qrcode_admin_scripts() {
+    if ( !yourls_is_admin() || basename( $_SERVER['SCRIPT_NAME'] ) !== 'index.php' ) return;
     $logo_url = qrcode_get_logo_url();
     ?>
     <style>
-        .qrcode-preview{display:inline-block;margin-left:10px;vertical-align:middle;cursor:pointer;position:relative;}
-        .qrcode-preview canvas{border:1px solid #ddd;border-radius:4px;}
-        .qrcode-popup{display:none;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:white;padding:20px;border-radius:8px;box-shadow:0 4px 20px rgba(0,0,0,0.3);z-index:10000;max-width:90%;max-height:90%;}
-        .qrcode-popup.active{display:block;}
-        .qrcode-overlay{display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.5);z-index:9999;}
-        .qrcode-overlay.active{display:block;}
-        .qrcode-popup-close{position:absolute;top:10px;right:10px;background:#f44336;color:white;border:none;border-radius:50%;width:30px;height:30px;cursor:pointer;font-size:18px;line-height:1;}
-        .qrcode-popup-download{margin-top:15px;padding:10px 20px;background:#4CAF50;color:white;border:none;border-radius:4px;cursor:pointer;font-size:14px;}
+        .qr-thumb { display:inline-block; margin-left:8px; vertical-align:middle; cursor:pointer; }
+        .qr-thumb canvas { border:1px solid #ddd; border-radius:3px; }
+        .qr-overlay { display:none; position:fixed; inset:0; background:rgba(0,0,0,.55); z-index:9998; }
+        .qr-overlay.on { display:block; }
+        .qr-modal { display:none; position:fixed; top:50%; left:50%; transform:translate(-50%,-50%);
+                    background:#fff; padding:24px; border-radius:8px; box-shadow:0 6px 24px rgba(0,0,0,.3);
+                    z-index:9999; text-align:center; min-width:240px; }
+        .qr-modal.on { display:block; }
+        .qr-modal h3 { margin:0 0 12px; font-size:1em; }
+        .qr-modal-close { position:absolute; top:8px; right:10px; background:#e53935; color:#fff;
+                          border:none; border-radius:50%; width:26px; height:26px; cursor:pointer;
+                          font-size:15px; line-height:26px; padding:0; }
+        .qr-dl-btn { margin-top:14px; padding:8px 18px; background:#388e3c; color:#fff;
+                     border:none; border-radius:4px; cursor:pointer; font-size:.9em; }
     </style>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
     <script>
-        const inlineLogoUrl = "<?php echo addslashes($logo_url); ?>";
-        function waitForCanvas(container, cb){
-            const check = ()=>{ const c = container.querySelector('canvas'); c?cb(c):requestAnimationFrame(check); };
-            requestAnimationFrame(check);
+    (function(){
+        const LOGO = <?php echo json_encode( $logo_url ); ?>;
+
+        function waitCanvas(el, cb) {
+            (function check(){ const c = el.querySelector('canvas'); c ? cb(c) : requestAnimationFrame(check); })();
         }
-        function overlayLogo(canvas, size){
-            if(!inlineLogoUrl) return;
-            const ctx = canvas.getContext('2d');
-            const img = new Image(); img.crossOrigin='anonymous';
-            img.onload = ()=>{
-                const ls = Math.floor(size*0.25), pad=6, x=(size-ls)/2, y=(size-ls)/2;
-                ctx.fillStyle='#FFF'; ctx.fillRect(x-pad,y-pad,ls+pad*2,ls+pad*2);
-                ctx.strokeStyle='#000'; ctx.lineWidth=2; ctx.strokeRect(x-pad,y-pad,ls+pad*2,ls+pad*2);
-                ctx.drawImage(img,x,y,ls,ls);
-                canvas.toDataURL('image/png');
+        function overlayLogo(canvas, size) {
+            if (!LOGO) return;
+            const ctx = canvas.getContext('2d'), img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.onload = function(){
+                const ls = Math.floor(size*.25), pad = 6, x = (size-ls)/2, y = (size-ls)/2;
+                ctx.fillStyle = '#fff'; ctx.fillRect(x-pad, y-pad, ls+pad*2, ls+pad*2);
+                ctx.strokeStyle = '#000'; ctx.lineWidth = 2; ctx.strokeRect(x-pad, y-pad, ls+pad*2, ls+pad*2);
+                ctx.drawImage(img, x, y, ls, ls);
             };
-            img.src = inlineLogoUrl + '?t=' + Date.now();
+            img.src = LOGO + '?t=' + Date.now();
         }
-        function generateInlineQR(keyword, shortUrl, containerId, size){
-            const el = document.getElementById(containerId); if(!el) return;
-            el.innerHTML='';
-            new QRCode(el,{text:shortUrl,width:size,height:size,colorDark:"#000",colorLight:"#fff",correctLevel:QRCode.CorrectLevel.H});
-            waitForCanvas(el, c=>{ const i=el.querySelector('img'); if(i) i.style.display='none'; overlayLogo(c,size); });
+        function makeQR(container, url, size) {
+            container.innerHTML = '';
+            new QRCode(container, {text:url, width:size, height:size, colorDark:'#000', colorLight:'#fff', correctLevel:QRCode.CorrectLevel.H});
+            waitCanvas(container, function(c){
+                const i = container.querySelector('img'); if (i) i.style.display='none';
+                overlayLogo(c, size);
+            });
         }
-        function showQRPopup(keyword, shortUrl) {
-            const overlay = document.getElementById('qrcode-overlay');
-            const popup   = document.getElementById('qrcode-popup');
-            const content = document.getElementById('qrcode-popup-content');
-            overlay.classList.add('active');
-            popup.classList.add('active');
-            generateInlineQR(keyword, shortUrl, 'qrcode-popup-content', 400);
-            document.getElementById('qrcode-popup-download-btn').onclick = () => {
-                const canvas = content.querySelector('canvas');
-                if (canvas) {
+
+        // Modal
+        const overlay = document.createElement('div'); overlay.className = 'qr-overlay';
+        const modal   = document.createElement('div'); modal.className   = 'qr-modal';
+        modal.innerHTML = '<button class="qr-modal-close" id="qr-close">✕</button><h3 id="qr-modal-title"></h3><div id="qr-modal-canvas"></div><button class="qr-dl-btn" id="qr-dl">Download</button>';
+        document.addEventListener('DOMContentLoaded', function(){
+            document.body.appendChild(overlay);
+            document.body.appendChild(modal);
+            document.getElementById('qr-close').addEventListener('click', closeModal);
+            overlay.addEventListener('click', closeModal);
+        });
+        function closeModal(){ overlay.classList.remove('on'); modal.classList.remove('on'); }
+        function openModal(keyword, url){
+            document.getElementById('qr-modal-title').textContent = 'QR: ' + keyword;
+            const mc = document.getElementById('qr-modal-canvas');
+            makeQR(mc, url, 360);
+            document.getElementById('qr-dl').onclick = function(){
+                setTimeout(function(){
+                    const c = mc.querySelector('canvas');
+                    if (!c) return;
                     const a = document.createElement('a');
-                    a.href = canvas.toDataURL('image/png');
+                    a.href = c.toDataURL('image/png');
                     a.download = 'qrcode-' + keyword + '.png';
                     a.click();
-                }
+                }, 300);
             };
+            overlay.classList.add('on');
+            modal.classList.add('on');
         }
-        function closeQRPopup() {
-            document.getElementById('qrcode-overlay').classList.remove('active');
-            document.getElementById('qrcode-popup').classList.remove('active');
-        }
-        document.addEventListener('DOMContentLoaded', () => {
-            const overlay = document.createElement('div'); overlay.id='qrcode-overlay'; overlay.className='qrcode-overlay'; overlay.onclick=closeQRPopup; document.body.appendChild(overlay);
-            const popup   = document.createElement('div'); popup.id='qrcode-popup'; popup.className='qrcode-popup';
-            popup.innerHTML = `
-                <button class="qrcode-popup-close" onclick="closeQRPopup()">X</button>
-                <h3 style="margin-top:0;">QR Code</h3>
-                <div id="qrcode-popup-content" style="text-align:center;"></div>
-                <button id="qrcode-popup-download-btn" class="qrcode-popup-download">Download QR Code</button>
-            `;
-            document.body.appendChild(popup);
-            document.querySelectorAll('tr[id^="id-"]').forEach(row => {
+
+        document.addEventListener('DOMContentLoaded', function(){
+            document.querySelectorAll('tr[id^="id-"]').forEach(function(row){
                 const keyword = row.id.replace('id-', '');
                 const a = row.querySelector('td.url small a');
                 if (!a) return;
-                const shortUrl = a.href;
-                const id = 'qr-' + keyword;
-                const span = document.createElement('span');
-                span.className = 'qrcode-preview';
-                span.id = id;
-                span.title = 'Click to enlarge';
-                span.onclick = () => showQRPopup(keyword, shortUrl);
-                a.parentNode.appendChild(span);
-                generateInlineQR(keyword, shortUrl, id, 60);
+                const url = a.href;
+                const wrap = document.createElement('span');
+                wrap.className = 'qr-thumb';
+                wrap.title = 'Click to enlarge / download';
+                wrap.addEventListener('click', function(){ openModal(keyword, url); });
+                a.parentNode.appendChild(wrap);
+                makeQR(wrap, url, 56);
             });
         });
+    })();
     </script>
     <?php
 }
 
-yourls_add_action('plugins_loaded', 'qrcode_add_page');
-function qrcode_add_page(){
-    yourls_register_plugin_page('qrcode','QR Code Generator','qrcode_do_page');
-    yourls_register_plugin_page('qrcode_settings','QR Code Settings','qrcode_settings_page');
+// -------------------------------------------------------
+// Action link on each row
+// -------------------------------------------------------
+
+yourls_add_filter( 'action_links', 'qrcode_action_link' );
+
+function qrcode_action_link( $actions, $keyword ) {
+    $url = yourls_admin_url( 'plugins.php?page=qrcode&keyword=' . urlencode( $keyword ) );
+    $actions .= ' | <a href="' . $url . '" title="QR Code">QR</a>';
+    return $actions;
 }
 
-function qrcode_get_logo_url(){
-    $file = yourls_get_option(QRCODE_OPTION_NAME);
-    return $file ? QRCODE_UPLOAD_URL . '/' . $file : '';
-}
-function qrcode_save_logo_file($uploaded){
-    if($uploaded['error'] !== UPLOAD_ERR_OK) return false;
-    $ext = strtolower(pathinfo($uploaded['name'],PATHINFO_EXTENSION));
-    if(!in_array($ext,['png','jpg','jpeg','gif'])) return false;
-    $name = 'logo.' . $ext;
-    $dest = QRCODE_UPLOAD_DIR . '/' . $name;
-    if(!move_uploaded_file($uploaded['tmp_name'],$dest)) return false;
-    yourls_update_option(QRCODE_OPTION_NAME,$name);
-    return true;
-}
-function qrcode_remove_logo(){
-    $file = yourls_get_option(QRCODE_OPTION_NAME);
-    if($file && file_exists(QRCODE_UPLOAD_DIR.'/'.$file)) @unlink(QRCODE_UPLOAD_DIR.'/'.$file);
-    yourls_delete_option(QRCODE_OPTION_NAME);
-}
+// -------------------------------------------------------
+// QR code page (view + download)
+// -------------------------------------------------------
 
-yourls_add_action('admin_init','qrcode_handle_settings');
-function qrcode_handle_settings(){
-    if(isset($_POST['qrcode_save_settings'])){
-        $updated = false;
-        if(!empty($_FILES['qrcode_logo_file']['name'])){
-            $ok = qrcode_save_logo_file($_FILES['qrcode_logo_file']);
-            if(!$ok){
-                yourls_redirect(yourls_admin_url('plugins.php?page=qrcode_settings&status=error&message='.urlencode('Logo upload failed')));
-                exit;
-            }
-            $updated = true;
-        }
-        if(isset($_POST['qrcode_discord_webhook'])){
-            $webhook = trim($_POST['qrcode_discord_webhook']);
-            yourls_update_option(QRCODE_DISCORD_WEBHOOK, $webhook);
-            $updated = true;
-        }
-        if($updated){
-            yourls_redirect(yourls_admin_url('plugins.php?page=qrcode_settings&status=success&message='.urlencode('Settings saved!')));
-            exit;
-        }
+function qrcode_do_page() {
+    if ( !isset( $_GET['keyword'] ) ) {
+        echo '<p>No keyword specified. <a href="' . yourls_admin_url( 'index.php' ) . '">Back to admin</a></p>';
+        return;
     }
-    if(isset($_POST['qrcode_remove_logo'])){
-        qrcode_remove_logo();
-        yourls_redirect(yourls_admin_url('plugins.php?page=qrcode_settings&status=success&message='.urlencode('Logo removed.')));
+
+    $keyword = yourls_sanitize_keyword( $_GET['keyword'] );
+    if ( !yourls_keyword_is_taken( $keyword ) ) {
+        echo '<p>Short URL not found.</p>';
+        return;
+    }
+
+    $short_url = yourls_link( $keyword );
+    $logo_url  = qrcode_get_logo_url();
+
+    // Handle manual Discord send
+    $discord_msg = '';
+    if ( isset( $_POST['qr_send_discord'] ) && yourls_verify_nonce( 'qr-discord-' . $keyword ) ) {
+        list( $ok, $err ) = qrcode_send_discord_notification( $keyword, $short_url );
+        $discord_msg = $ok
+            ? '<p style="color:green;font-weight:bold;">✅ Sent to Discord!</p>'
+            : '<p style="color:red;font-weight:bold;">❌ Discord failed: ' . htmlspecialchars( $err ) . '</p>';
+    }
+    ?>
+    <h2>QR Code: <?php echo htmlspecialchars( $keyword ); ?></h2>
+    <p><strong>Short URL:</strong> <a href="<?php echo htmlspecialchars( $short_url ); ?>" target="_blank"><?php echo htmlspecialchars( $short_url ); ?></a></p>
+
+    <?php echo $discord_msg; ?>
+
+    <div id="qrcode-wrap" style="margin:20px 0;text-align:center;padding:20px;background:#f9f9f9;border:1px solid #ddd;border-radius:6px;display:inline-block;min-width:300px;">
+        <div id="qrcode-large"></div>
+        <?php if ( $logo_url ) : ?>
+            <p style="font-size:.8em;color:#888;margin:8px 0 0;">Logo overlay appears in downloaded file.</p>
+        <?php endif; ?>
+    </div>
+
+    <div style="margin:16px 0;">
+        <label><strong>Size:</strong>
+            <input type="range" id="qr-size" min="100" max="600" value="300" step="10" style="vertical-align:middle;">
+            <span id="qr-size-val">300px</span>
+        </label>
+    </div>
+
+    <div style="margin:16px 0;display:flex;gap:10px;flex-wrap:wrap;">
+        <button id="qr-download" class="button button-primary">⬇ Download PNG</button>
+        <?php if ( yourls_get_option( 'qrcode_discord_webhook', '' ) ) : ?>
+            <form method="post" style="margin:0;">
+                <input type="hidden" name="nonce" value="<?php echo yourls_create_nonce( 'qr-discord-' . $keyword ); ?>">
+                <input type="hidden" name="keyword" value="<?php echo htmlspecialchars( $keyword ); ?>">
+                <button type="submit" name="qr_send_discord" class="button">📨 Send to Discord</button>
+            </form>
+        <?php endif; ?>
+        <a href="<?php echo yourls_admin_url( 'plugins.php?page=qrcode_settings' ); ?>" class="button">⚙ Settings</a>
+        <a href="<?php echo yourls_admin_url( 'index.php' ); ?>" class="button">← Back</a>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <script>
+    (function(){
+        const LOGO      = <?php echo json_encode( $logo_url ); ?>;
+        const SHORT_URL = <?php echo json_encode( $short_url ); ?>;
+        const KEYWORD   = <?php echo json_encode( $keyword ); ?>;
+
+        function waitCanvas(el, cb) {
+            (function check(){ const c = el.querySelector('canvas'); c ? cb(c) : requestAnimationFrame(check); })();
+        }
+        function overlayLogo(canvas, size) {
+            if (!LOGO) return;
+            const ctx = canvas.getContext('2d'), img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.onload = function(){
+                const ls = Math.floor(size*.25), pad=6, x=(size-ls)/2, y=(size-ls)/2;
+                ctx.fillStyle='#fff'; ctx.fillRect(x-pad,y-pad,ls+pad*2,ls+pad*2);
+                ctx.strokeStyle='#000'; ctx.lineWidth=2; ctx.strokeRect(x-pad,y-pad,ls+pad*2,ls+pad*2);
+                ctx.drawImage(img,x,y,ls,ls);
+            };
+            img.src = LOGO + '?t=' + Date.now();
+        }
+        function render(size) {
+            const el = document.getElementById('qrcode-large');
+            el.innerHTML = '';
+            new QRCode(el, {text:SHORT_URL, width:size, height:size, colorDark:'#000', colorLight:'#fff', correctLevel:QRCode.CorrectLevel.H});
+            waitCanvas(el, function(c){
+                const i = el.querySelector('img'); if (i) i.style.display='none';
+                overlayLogo(c, size);
+            });
+        }
+        render(300);
+        document.getElementById('qr-size').addEventListener('input', function(){
+            const s = +this.value;
+            document.getElementById('qr-size-val').textContent = s + 'px';
+            render(s);
+        });
+        document.getElementById('qr-download').addEventListener('click', function(){
+            setTimeout(function(){
+                const c = document.querySelector('#qrcode-large canvas');
+                if (!c) return;
+                const a = document.createElement('a');
+                a.href = c.toDataURL('image/png');
+                a.download = 'qrcode-' + KEYWORD + '.png';
+                a.click();
+            }, 400);
+        });
+    })();
+    </script>
+    <?php
+}
+
+// -------------------------------------------------------
+// Settings page
+// -------------------------------------------------------
+
+yourls_add_action( 'admin_init', 'qrcode_handle_settings_post' );
+
+function qrcode_handle_settings_post() {
+    if ( isset( $_POST['qrcode_save'] ) && yourls_verify_nonce( 'qrcode-settings' ) ) {
+        // Webhook
+        yourls_update_option( 'qrcode_discord_webhook', trim( $_POST['qrcode_discord_webhook'] ) );
+        // Auto-notify toggle
+        yourls_update_option( 'qrcode_discord_auto', isset( $_POST['qrcode_discord_auto'] ) ? '1' : '0' );
+
+        // Logo upload
+        if ( !empty( $_FILES['qrcode_logo']['name'] ) ) {
+            $f   = $_FILES['qrcode_logo'];
+            $ext = strtolower( pathinfo( $f['name'], PATHINFO_EXTENSION ) );
+            if ( in_array( $ext, array( 'png', 'jpg', 'jpeg', 'gif' ) ) && $f['error'] === UPLOAD_ERR_OK ) {
+                $dest = QRCODE_UPLOAD_DIR . '/logo.' . $ext;
+                if ( move_uploaded_file( $f['tmp_name'], $dest ) ) {
+                    yourls_update_option( 'qrcode_logo_file', 'logo.' . $ext );
+                }
+            }
+        }
+
+        // Remove logo
+        if ( isset( $_POST['qrcode_remove_logo'] ) ) {
+            $file = yourls_get_option( 'qrcode_logo_file', '' );
+            if ( $file && file_exists( QRCODE_UPLOAD_DIR . '/' . $file ) ) {
+                @unlink( QRCODE_UPLOAD_DIR . '/' . $file );
+            }
+            yourls_delete_option( 'qrcode_logo_file' );
+        }
+
+        yourls_redirect( yourls_admin_url( 'plugins.php?page=qrcode_settings&saved=1' ) );
         exit;
     }
 }
 
-function qrcode_settings_page(){
+function qrcode_settings_page() {
+    $webhook  = yourls_get_option( 'qrcode_discord_webhook', '' );
+    $auto     = yourls_get_option( 'qrcode_discord_auto',    '1' );
+    $logo     = yourls_get_option( 'qrcode_logo_file',       '' );
     $logo_url = qrcode_get_logo_url();
-    $discord_webhook = yourls_get_option(QRCODE_DISCORD_WEBHOOK);
-    $status   = $_GET['status'] ?? '';
-    $message  = $_GET['message'] ?? '';
+    $nonce    = yourls_create_nonce( 'qrcode-settings' );
     ?>
     <h2>QR Code Settings</h2>
-    <div style="max-width:800px;">
-        <?php if($message): ?>
-            <div style="padding:10px;background:<?=$status==='success'?'#dff0d8':'#f2dede';?>;border:1px solid <?=$status==='success'?'#d6e9c6':'#ebccd1';?>;border-radius:4px;margin-bottom:15px;">
-                <?=htmlspecialchars($message);?>
-            </div>
-        <?php endif; ?>
-        <?php if($logo_url): ?>
-            <div style="padding:10px;background:#d9edf7;border:1px solid #bce8f1;border-radius:4px;margin-bottom:15px;">
-                <strong>Current Logo:</strong> <img src="<?=$logo_url;?>" style="vertical-align:middle;max-height:80px;">
-            </div>
-        <?php endif; ?>
-        <form method="post" enctype="multipart/form-data">
-            <h3>Logo Settings</h3>
-            <p>
-                <label><strong>Upload Logo (PNG/JPG/GIF, max 2 MB):</strong><br>
-                    <input type="file" name="qrcode_logo_file" accept="image/png,image/jpeg,image/gif">
-                </label>
-            </p>
-            <h3 style="margin-top:30px;">Discord Notifications</h3>
-            <p>
-                <label><strong>Discord Webhook URL:</strong><br>
-                    <input type="text" name="qrcode_discord_webhook" value="<?=htmlspecialchars($discord_webhook);?>" style="width:100%;max-width:500px;" placeholder="https://discord.com/api/webhooks/...">
-                </label>
-                <br><small style="color:#666;">Get your webhook URL from Discord Server Settings → Integrations → Webhooks</small>
-            </p>
-            <p>
-                <input type="submit" name="qrcode_save_settings" value="Save Settings" class="button button-primary">
-                <?php if($logo_url): ?>
-                    <input type="submit" name="qrcode_remove_logo" value="Remove Logo" class="button" onclick="return confirm('Delete current logo?');">
-                <?php endif; ?>
-            </p>
-        </form>
-        <div style="margin-top:30px;padding:15px;background:#e7f3ff;border-left:4px solid #2196F3;border-radius:4px;">
-            <h4 style="margin-top:0;">About This Version</h4>
-            <p>This is the <strong>API version</strong> that uses qrserver.com to generate QR codes. No additional libraries needed!</p>
-        </div>
-        <p style="margin-top:20px;"><a href="<?php echo yourls_admin_url('index.php'); ?>" class="button">Back to Admin</a></p>
-    </div>
-    <?php
-}
 
-function qrcode_do_page(){
-    if(!isset($_GET['keyword'])){ echo '<p>Error: No keyword.</p>'; return; }
-    $keyword = yourls_sanitize_keyword($_GET['keyword']);
-    if(!yourls_keyword_is_taken($keyword)){ echo '<p>Error: Short URL not found.</p>'; return; }
-    $short_url = yourls_link($keyword);
-    
-    $discord_webhook = yourls_get_option(QRCODE_DISCORD_WEBHOOK);
-    
-    echo '<div style="padding:10px;background:#d4edda;border:1px solid #c3e6cb;border-radius:4px;margin:20px 0;">';
-    echo '<h4>Status:</h4>';
-    echo '<p><strong>Discord webhook configured:</strong> ' . (!empty($discord_webhook) ? 'YES ✓' : 'NO ✗') . '</p>';
-    echo '<p><strong>Using:</strong> API version (qrserver.com)</p>';
-    echo '<p><strong>GD Library available:</strong> ' . (function_exists('imagecreatefromstring') ? 'YES ✓' : 'NO ✗') . '</p>';
-    echo '<p><strong>cURL available:</strong> ' . (function_exists('curl_init') ? 'YES ✓' : 'NO ✗') . '</p>';
-    echo '</div>';
-    
-    if (!empty($discord_webhook)) {
-        // Test QR generation first
-        $test_qr = qrcode_generate_png_api($short_url, 400);
-        
-        echo '<div style="padding:10px;background:#fff3cd;border:1px solid #ffc107;border-radius:4px;margin:20px 0;">';
-        echo '<h4>QR Code Generation Test:</h4>';
-        if ($test_qr) {
-            echo '<p style="color:green;">✓ QR code generated successfully (' . strlen($test_qr) . ' bytes)</p>';
-        } else {
-            echo '<p style="color:red;">✗ QR code generation failed. Check PHP error log for details.</p>';
-            echo '<p><strong>Common causes:</strong></p>';
-            echo '<ul>';
-            echo '<li>GD library not installed</li>';
-            echo '<li>Server cannot reach qrserver.com API</li>';
-            echo '<li>allow_url_fopen disabled and curl not available</li>';
-            echo '</ul>';
-        }
-        echo '</div>';
-        
-        // Try sending to Discord
-        list($result, $error_msg) = qrcode_send_discord_notification($keyword, $short_url);
-        echo '<div style="padding:10px;background:' . ($result ? '#d4edda' : '#f8d7da') . ';border:1px solid ' . ($result ? '#c3e6cb' : '#f5c6cb') . ';border-radius:4px;margin:20px 0;">';
-        if ($result) {
-            echo '<p><strong>✓ Discord notification sent successfully!</strong></p>';
-            echo '<p>Check your Discord channel for the QR code.</p>';
-        } else {
-            echo '<p><strong>✗ Discord notification failed</strong></p>';
-            if ($error_msg) {
-                echo '<p style="font-family:monospace;font-size:0.9em;background:#fff;padding:10px;border-radius:4px;margin-top:10px;">Error: ' . htmlspecialchars($error_msg) . '</p>';
-            }
-        }
-        echo '</div>';
-    }
-    
-    qrcode_display_page($keyword,$short_url,300);
-}
+    <?php if ( isset( $_GET['saved'] ) ) : ?>
+        <p style="color:green;font-weight:bold;">✅ Settings saved.</p>
+    <?php endif; ?>
 
-function qrcode_display_page($keyword,$short_url,$size){
-    $logo_url = qrcode_get_logo_url();
-    ?>
-    <h2>QR Code for: <?=htmlspecialchars($keyword);?></h2>
-    <div id="qrcode-page">
-        <?php if($logo_url):?>
-            <div style="padding:10px;background:#d9edf7;border:1px solid #bce8f1;border-radius:4px;margin-bottom:15px;">
-                <strong>Logo:</strong> <img src="<?=$logo_url;?>" style="max-height:60px;vertical-align:middle;">
-                <p style="font-size:0.9em;color:#666;margin:8px 0 0;"><em>Note: The logo will appear in the downloaded QR code but not in the preview on screen.</em></p>
-            </div>
-        <?php endif;?>
-        <p><strong>Short URL:</strong> <a href="<?=htmlspecialchars($short_url);?>" target="_blank"><?=htmlspecialchars($short_url);?></a></p>
-        <div id="qrcode-container" style="text-align:center;margin:20px 0;padding:20px;background:#f5f5f5;border-radius:8px;">
-            <div id="qrcode"></div>
-        </div>
-        <div style="margin:20px 0;">
-            <label for="size-slider"><strong>Size:</strong> </label>
-            <input type="range" id="size-slider" min="100" max="500" value="<?=$size;?>" step="10">
-            <span id="size-value"><?=$size;?>px</span>
-        </div>
-        <div style="margin:20px 0;">
+    <form method="post" enctype="multipart/form-data" style="max-width:560px;">
+        <input type="hidden" name="nonce" value="<?php echo $nonce; ?>">
+
+        <h3>Logo</h3>
+        <?php if ( $logo_url ) : ?>
+            <p><img src="<?php echo htmlspecialchars( $logo_url ); ?>" style="max-height:80px;border:1px solid #ddd;padding:4px;border-radius:4px;"> &nbsp;
+            <input type="submit" name="qrcode_remove_logo" value="Remove Logo" onclick="return confirm('Remove logo?');" class="button"></p>
+        <?php endif; ?>
+        <p>
+            <label><strong>Upload Logo</strong> (PNG/JPG/GIF)<br>
+            <input type="file" name="qrcode_logo" accept="image/png,image/jpeg,image/gif"></label>
+            <small style="display:block;color:#666;margin-top:4px;">Overlaid in the center of every QR code. Recommended: square PNG with transparent background.</small>
+        </p>
+
+        <h3 style="margin-top:28px;">Discord Notifications</h3>
+        <p>
+            <label><strong>Webhook URL</strong><br>
+            <input type="text" name="qrcode_discord_webhook" value="<?php echo htmlspecialchars( $webhook ); ?>" style="width:100%" placeholder="https://discord.com/api/webhooks/..."></label>
+        </p>
+        <p>
             <label>
-                <input type="checkbox" id="logo-toggle" <?= $logo_url?'checked':'';?>>
-                <strong>Show Logo Overlay</strong>
-                <?php if(!$logo_url):?> <span style="color:#999;">(upload a logo in <a href="<?=yourls_admin_url('plugins.php?page=qrcode_settings');?>">settings</a>)</span><?php endif;?>
+                <input type="checkbox" name="qrcode_discord_auto" value="1" <?php echo ( $auto === '1' ) ? 'checked' : ''; ?>>
+                <strong>Auto-notify Discord when a new short link is created</strong>
             </label>
-        </div>
-        <div style="margin:20px 0;">
-            <button id="download-btn" class="button button-primary">Download QR Code</button>
-            <a href="<?=yourls_admin_url('plugins.php?page=qrcode_settings');?>" class="button">Settings</a>
-            <a href="<?=yourls_admin_url('index.php');?>" class="button">Back to Admin</a>
-        </div>
+            <small style="display:block;color:#666;margin-top:4px;">Sends the QR code image to Discord automatically on every new link. You can also send manually from any link's QR page.</small>
+        </p>
+
+        <p style="margin-top:20px;"><input type="submit" name="qrcode_save" value="Save Settings" class="button button-primary"></p>
+    </form>
+
+    <div style="margin-top:30px;padding:14px;background:#e8f4fd;border-left:4px solid #2196F3;border-radius:4px;max-width:560px;">
+        <strong>System check:</strong><br>
+        GD Library: <?php echo function_exists( 'imagecreatefromstring' ) ? '<span style="color:green">✓ Available</span>' : '<span style="color:red">✗ Not available</span>'; ?><br>
+        cURL: <?php echo function_exists( 'curl_init' ) ? '<span style="color:green">✓ Available</span>' : '<span style="color:red">✗ Not available</span>'; ?><br>
+        Logo: <?php echo $logo ? '<span style="color:green">✓ ' . htmlspecialchars( $logo ) . '</span>' : '<span style="color:#888">None set</span>'; ?><br>
+        Discord webhook: <?php echo $webhook ? '<span style="color:green">✓ Configured</span>' : '<span style="color:#888">Not set</span>'; ?>
     </div>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-    <script>
-        const LOGO_URL  = "<?=addslashes($logo_url);?>".trim();
-        const SHORT_URL = "<?=addslashes($short_url);?>";
-        function waitForCanvas(cb){ const c=()=>{ const x=document.querySelector('#qrcode canvas'); x?cb(x):requestAnimationFrame(c); }; requestAnimationFrame(c); }
-        function generateQR(sz,show){ const c=document.getElementById('qrcode'); c.innerHTML='';
-            new QRCode(c,{text:SHORT_URL,width:sz,height:sz,colorDark:"#000",colorLight:"#fff",correctLevel:QRCode.CorrectLevel.H});
-            waitForCanvas(canvas=>{ const i=c.querySelector('img'); if(i) i.style.display='none'; if(show && LOGO_URL) overlayLogo(canvas,sz); });
-        }
-        function overlayLogo(canvas,qrSize){ const ctx=canvas.getContext('2d'); const img=new Image(); img.crossOrigin='anonymous';
-            img.onload=()=>{ const ls=Math.floor(qrSize*0.25),pad=6,x=(qrSize-ls)/2,y=(qrSize-ls)/2;
-                ctx.fillStyle='#FFF'; ctx.fillRect(x-pad,y-pad,ls+pad*2,ls+pad*2);
-                ctx.strokeStyle='#000'; ctx.lineWidth=2; ctx.strokeRect(x-pad,y-pad,ls+pad*2,ls+pad*2);
-                ctx.drawImage(img,x,y,ls,ls); canvas.toDataURL('image/png');
-            };
-            img.src=LOGO_URL+'?t='+Date.now();
-        }
-        const init = !!LOGO_URL && document.getElementById('logo-toggle').checked;
-        generateQR(<?=$size;?>,init);
-        document.getElementById('size-slider').addEventListener('input',e=>{ const s=+e.target.value; document.getElementById('size-value').textContent=s+'px'; generateQR(s,document.getElementById('logo-toggle').checked); });
-        document.getElementById('logo-toggle').addEventListener('change',e=>{ generateQR(+document.getElementById('size-slider').value,e.target.checked && !!LOGO_URL); });
-        document.getElementById('download-btn').addEventListener('click',()=>{ setTimeout(()=>{ const c=document.querySelector('#qrcode canvas'); if(!c){alert('QR not ready');return;}
-            const a=document.createElement('a'); a.href=c.toDataURL('image/png'); a.download='qrcode-<?=htmlspecialchars($keyword);?>.png'; a.click();
-        },300); });
-    </script>
     <?php
 }
 
-yourls_add_filter('api_action_qrcode','qrcode_api_handler');
-function qrcode_api_handler(){
-    if(!isset($_REQUEST['shorturl'])) return ['statusCode'=>400,'simple'=>'shorturl required'];
-    $kw = yourls_sanitize_keyword($_REQUEST['shorturl']);
-    if(!yourls_keyword_is_taken($kw)) return ['statusCode'=>404,'simple'=>'Not found'];
-    $short = yourls_link($kw);
-    $qr    = yourls_admin_url('plugins.php?page=qrcode&keyword='.$kw);
-    return ['statusCode'=>200,'simple'=>'Success','qrcode_url'=>$qr,'shorturl'=>$short];
+// -------------------------------------------------------
+// API handler
+// -------------------------------------------------------
+
+yourls_add_filter( 'api_action_qrcode', 'qrcode_api_handler' );
+
+function qrcode_api_handler() {
+    if ( !isset( $_REQUEST['shorturl'] ) ) return array( 'statusCode' => 400, 'simple' => 'shorturl required' );
+    $kw = yourls_sanitize_keyword( $_REQUEST['shorturl'] );
+    if ( !yourls_keyword_is_taken( $kw ) ) return array( 'statusCode' => 404, 'simple' => 'Not found' );
+    $short = yourls_link( $kw );
+    return array(
+        'statusCode' => 200,
+        'simple'     => 'Success',
+        'qrcode_url' => yourls_admin_url( 'plugins.php?page=qrcode&keyword=' . $kw ),
+        'shorturl'   => $short,
+    );
+}
+
+// -------------------------------------------------------
+// Helper
+// -------------------------------------------------------
+
+function qrcode_get_logo_url() {
+    $file = yourls_get_option( 'qrcode_logo_file', '' );
+    return $file ? QRCODE_UPLOAD_URL . '/' . $file : '';
 }
